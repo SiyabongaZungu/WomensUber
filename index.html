@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Women-only rides</title>
+<style>
+:root{--bg:#fbfafc;--ink:#1e1a2b;--mut:#625d73;--card:#f0edf5;--line:#d8d3e3;--acc:#5b2a86;--accfg:#fff;--bad:#a32d2d;--badbg:#fcebeb;--ok:#2f6b2f;--okbg:#e4f2e1}
+@media (prefers-color-scheme:dark){:root{--bg:#17131f;--ink:#f1eef7;--mut:#b2abc4;--card:#241e31;--line:#3d3550;--acc:#c9a6ee;--accfg:#2a1245;--bad:#f7c1c1;--badbg:#4a1515;--ok:#bfe0b8;--okbg:#17331a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:420px;margin:0 auto;padding:16px}
+h1{font-size:19px;font-weight:600;margin:0}
+h2{font-size:17px;font-weight:600;margin:0 0 8px}
+p{margin:0 0 10px}
+.m{color:var(--mut);font-size:14px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}
+.top button{width:auto;min-height:36px;padding:6px 12px;font-size:14px}
+button,select,input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;width:100%}
+button{cursor:pointer}
+button.p{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
+button.d{border-color:var(--bad);color:var(--bad)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:12px}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.f{display:grid;gap:8px}
+.pin{font-size:34px;font-weight:600;letter-spacing:8px;text-align:center;padding:6px 0}
+.err{background:var(--badbg);color:var(--bad);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+.note{background:var(--okbg);color:var(--ok);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:14px}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {getAuth,onAuthStateChanged,createUserWithEmailAndPassword,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {getFirestore,doc,setDoc,addDoc,updateDoc,collection,query,where,onSnapshot,serverTimestamp,runTransaction} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+// 1. Paste your Firebase web app settings here (Project settings > Your apps)
+const firebaseConfig={apiKey:"PASTE_HERE",authDomain:"PASTE_HERE",projectId:"PASTE_HERE",appId:"PASTE_HERE"};
+
+const ready=firebaseConfig.apiKey!=="PASTE_HERE";
+let auth,db;
+if(ready){const fb=initializeApp(firebaseConfig);auth=getAuth(fb);db=getFirestore(fb)}
+
+const $=id=>document.getElementById(id);
+const app=$("app");
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const DEST=[["Campus",45],["Shopping mall",70],["Train station",85]]; // placeholder fares in rand
+const ACTIVE=["requested","accepted","in_progress"];
+
+let user=null,profile=null,ride=null,done=null,reqs=[],online=false;
+let msg="",sosMsg="",dismissed=null,subsA=[],subsB=[];
+
+const getPos=()=>new Promise(r=>{
+  if(!navigator.geolocation)return r(null);
+  navigator.geolocation.getCurrentPosition(p=>r({lat:p.coords.latitude,lng:p.coords.longitude}),()=>r(null),{timeout:5000});
+});
+const friendly=e=>{
+  const c=e.code||"";
+  if(c.includes("invalid-credential")||c.includes("wrong-password")||c.includes("user-not-found"))return "Email or password is wrong.";
+  if(c.includes("email-already-in-use"))return "That email already has an account. Sign in instead.";
+  if(c.includes("weak-password"))return "Choose a password with at least 6 characters.";
+  if(c.includes("permission-denied"))return "Not allowed. Check your Firestore rules.";
+  return e.message||"Something went wrong.";
+};
+
+// ---------- screens ----------
+const card=h=>'<div class="card">'+h+'</div>';
+const errBox=()=>msg?'<div class="err">'+esc(msg)+'</div>':"";
+const head=()=>'<div class="top"><div><h1>Hi, '+esc(profile.name)+'</h1><span class="m">'+esc(profile.role)+'</span></div><button data-act="out">Sign out</button></div>';
+const emergency='<p class="m" style="margin-top:10px">In an emergency call <a href="tel:10111">10111</a> or <a href="tel:112">112</a>.</p>';
+
+function authView(){
+  return errBox()+card('<h2>Women-only rides</h2><p class="m">Create an account or sign in.</p><div class="f">'
+   +'<input id="name" placeholder="Your name" autocomplete="name">'
+   +'<input id="email" type="email" placeholder="Email" autocomplete="email">'
+   +'<input id="pw" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">'
+   +'<select id="role"><option value="rider">I want rides</option><option value="driver">I want to drive</option></select>'
+   +'<button class="p" data-act="signup">Create account</button><button data-act="signin">Sign in</button></div>');
+}
+
+function riderView(){
+  if(ride&&ride.status==="requested")
+    return card('<h2>Looking for a verified driver…</h2><p class="m">To: '+esc(ride.dest)+', R'+ride.fare+' cash</p><button data-act="cancel">Cancel request</button>');
+  if(ride&&ride.status==="accepted")
+    return card('<h2>'+esc(ride.driverName)+' is on the way</h2><p class="m">Your ride PIN. Give it to your driver to start the trip. If the driver can’t say it back to you, don’t get in.</p><div class="pin">'+esc(ride.pin)+'</div><button data-act="cancel">Cancel ride</button>');
+  if(ride&&ride.status==="in_progress")
+    return card('<h2>Trip in progress</h2><p class="m">To: '+esc(ride.dest)+', R'+ride.fare+' cash</p><button class="d" data-act="sos">SOS</button>'
+      +(sosMsg?'<div class="note">'+esc(sosMsg)+'</div>':"")+emergency);
+  if(done)
+    return card('<h2>Trip complete</h2><p>Pay your driver <b>R'+done.fare+'</b> in cash.</p><button class="p" data-act="again">Book another ride</button>');
+  return card('<h2>Where to?</h2><div class="f"><select id="dest">'+DEST.map((d,i)=>'<option value="'+i+'">'+d[0]+' (R'+d[1]+')</option>').join("")
+    +'</select><p class="m" style="margin:0">Cash payment. We’ll ask for your location as the pickup point.</p><button class="p" data-act="request">Request ride</button></div>');
+}
+
+function driverView(){
+  if(ride&&ride.status==="accepted")
+    return card('<h2>Heading to pickup</h2><p class="m">Rider: '+esc(ride.riderName)+'. Ask for her 4-digit PIN.</p><div class="f"><input id="pin" inputmode="numeric" maxlength="4" placeholder="Enter PIN"><button class="p" data-act="start">Start trip</button><button data-act="cancel">Cancel ride</button></div>');
+  if(ride&&ride.status==="in_progress")
+    return card('<h2>Heading to drop-off</h2><p class="m">To: '+esc(ride.dest)+', R'+ride.fare+' cash</p><div class="g"><button class="d" data-act="sos">SOS</button><button class="p" data-act="end">End trip</button></div>'
+      +(sosMsg?'<div class="note">'+esc(sosMsg)+'</div>':"")+emergency);
+  if(done)
+    return card('<h2>Trip complete</h2><p class="m">Collect R'+done.fare+' in cash.</p><button class="p" data-act="again">Back to requests</button>');
+  if(!online)
+    return card('<h2>You’re offline</h2><p class="m">Riders only see you once you go online.</p><button class="p" data-act="goOnline">Go online</button>');
+  const list=reqs.length?reqs.map(r=>'<div class="card" style="background:var(--bg)"><p style="margin:0 0 4px"><b>'+esc(r.dest)+'</b>, R'+r.fare+' cash</p><p class="m">Rider: '+esc(r.riderName)+'</p><button class="p" data-act="accept" data-id="'+r.id+'">Accept</button></div>').join(""):'<p class="m">No requests yet. They appear here by themselves.</p>';
+  return card('<h2>Ride requests</h2>'+list)+'<button data-act="goOffline">Go offline</button>';
+}
+
+function render(){
+  if(!ready){app.innerHTML=card('<h2>One step left</h2><p class="m">Paste your Firebase settings into the <b>firebaseConfig</b> block near the top of this file, then reload.</p>');return}
+  if(!user){app.innerHTML=authView();return}
+  if(!profile){app.innerHTML=errBox()+card('<p>Loading your account…</p>');return}
+  if(profile.verificationStatus!=="verified"){
+    app.innerHTML=head()+card('<h2>Account under review</h2><p class="m">We check every account before it can use the app. You’ll be able to continue once you’re approved. Come back and reload this page.</p>');return}
+  app.innerHTML=head()+errBox()+(profile.role==="rider"?riderView():driverView());
+}
+
+// ---------- live data ----------
+function listen(){
+  subsB.forEach(u=>u());subsB=[];ride=null;done=null;reqs=[];
+  if(!profile||profile.verificationStatus!=="verified")return;
+  const isRider=profile.role==="rider";
+  const key=()=>(ride?ride.id+ride.status:"")+(done?done.id:"");
+  subsB.push(onSnapshot(query(collection(db,"rides"),where(isRider?"riderId":"driverId","==",user.uid)),snap=>{
+    const before=key();
+    const all=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>((b.createdAt&&b.createdAt.seconds)||0)-((a.createdAt&&a.createdAt.seconds)||0));
+    ride=all.find(r=>ACTIVE.includes(r.status))||null;
+    done=(!ride&&all[0]&&all[0].status==="completed"&&all[0].id!==dismissed)?all[0]:null;
+    if(key()!==before)render();
+  },e=>{msg=friendly(e);render()}));
+  if(!isRider){
+    subsB.push(onSnapshot(doc(db,"drivers",user.uid),s=>{
+      const o=!!(s.exists()&&s.data().isOnline);
+      if(o!==online){online=o;render()}
+    }));
+    subsB.push(onSnapshot(query(collection(db,"rides"),where("status","==","requested")),snap=>{
+      reqs=snap.docs.map(d=>({id:d.id,...d.data()}));
+      if(!ride)render();
+    },e=>{msg=friendly(e);render()}));
+  }
+}
+
+if(ready){
+  onAuthStateChanged(auth,u=>{
+    subsA.forEach(x=>x());subsA=[];subsB.forEach(x=>x());subsB=[];
+    user=u;profile=null;ride=null;done=null;online=false;msg="";
+    render();
+    if(!u)return;
+    subsA.push(onSnapshot(doc(db,"users",u.uid),s=>{
+      profile=s.exists()?s.data():null;listen();render();
+    },e=>{msg=friendly(e);render()}));
+  });
+}else render();
+
+// ---------- actions ----------
+const rideRef=()=>doc(db,"rides",ride.id);
+const A={
+  async signup(){
+    const n=$("name").value.trim(),em=$("email").value.trim(),pw=$("pw").value,role=$("role").value;
+    if(!n||!em||pw.length<6)throw new Error("Enter your name, your email, and a password of at least 6 characters.");
+    const c=await createUserWithEmailAndPassword(auth,em,pw);
+    await setDoc(doc(db,"users",c.user.uid),{name:n,role,verificationStatus:"pending",createdAt:serverTimestamp()});
+  },
+  async signin(){await signInWithEmailAndPassword(auth,$("email").value.trim(),$("pw").value)},
+  async out(){await signOut(auth)},
+  async request(){
+    const i=+$("dest").value,pos=await getPos();
+    sosMsg="";
+    await addDoc(collection(db,"rides"),{
+      riderId:user.uid,riderName:profile.name,driverId:null,driverName:null,status:"requested",
+      dest:DEST[i][0],fare:DEST[i][1],payment:"cash",
+      pin:String(1000+crypto.getRandomValues(new Uint32Array(1))[0]%9000),
+      pickup:pos,createdAt:serverTimestamp()});
+  },
+  async cancel(){await updateDoc(rideRef(),{status:"cancelled"})},
+  async goOnline(){await setDoc(doc(db,"drivers",user.uid),{isOnline:true,updatedAt:serverTimestamp()},{merge:true})},
+  async goOffline(){await setDoc(doc(db,"drivers",user.uid),{isOnline:false,updatedAt:serverTimestamp()},{merge:true})},
+  async accept(d){
+    const ref=doc(db,"rides",d.id);sosMsg="";
+    await runTransaction(db,async tx=>{
+      const s=await tx.get(ref);
+      if(!s.exists()||s.data().status!=="requested")throw new Error("Another driver already took that ride.");
+      tx.update(ref,{status:"accepted",driverId:user.uid,driverName:profile.name});
+    });
+  },
+  async start(){
+    if($("pin").value.trim()!==ride.pin)throw new Error("That PIN doesn’t match. Check with the rider.");
+    await updateDoc(rideRef(),{status:"in_progress"});
+  },
+  async end(){await updateDoc(rideRef(),{status:"completed"})},
+  async again(){dismissed=done&&done.id;done=null},
+  async sos(){
+    const pos=await getPos();
+    await addDoc(collection(db,"sosEvents"),{rideId:ride.id,userId:user.uid,location:pos,createdAt:serverTimestamp()});
+    sosMsg="SOS saved. In this version it is only recorded. Alerts to your contacts come later, so call 10111 or 112 if you need help now.";
+  }
+};
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("[data-act]");
+  if(!b||!A[b.dataset.act])return;
+  msg="";
+  try{await A[b.dataset.act](b.dataset)}catch(err){msg=friendly(err)}
+  render();
+});
+</script>
+</body>
+</html>
